@@ -1,8 +1,8 @@
 # Local Docker deployment
 
-Run from the repository root on `feature/sgp32-prototype`. This is a separate
-Compose project (`sgp32-local`) with its own volumes; it does not use the VPS
-Compose environment or any real Onomondo credential.
+Run from the repository root. This is a separate Compose project (`sgp32-local`)
+with its own volumes; it does not use the VPS Compose environment or any real
+Onomondo credential.
 
 ## Start and verify
 

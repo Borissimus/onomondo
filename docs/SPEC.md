@@ -7,7 +7,7 @@ Onomondo SGP.32 eUICCs. The privileged Onomondo API integration runs on a VPS.
 An IoT-side agent communicates with the VPS using MQTT over TLS and obtains
 modem diagnostics through a SIMCom A7670E UART interface.
 
-The prototype must prove the complete control and observation loop without
+The system must provide the complete control and observation loop without
 placing the Onomondo API key on the device:
 
 1. An authenticated operator requests an eUICC operation from the VPS API.
@@ -40,7 +40,7 @@ placing the Onomondo API key on the device:
 - **Onomondo platform**: REST API, eIM, ESipa endpoint and connectivity platform.
 - **eUICC/IPAe**: physical Onomondo card executing signed packages.
 
-## 4. MVP functional requirements
+## 4. Functional requirements
 
 ### 4.1 Device inventory
 
@@ -88,31 +88,40 @@ placing the Onomondo API key on the device:
 
 - Provide a JSON REST API with generated OpenAPI documentation.
 - Provide authentication from the first version; a single administrator account
-  is acceptable for MVP, but no unauthenticated management endpoint is allowed.
+  is acceptable for the current deployment, but no unauthenticated management
+  endpoint is allowed.
 - Provide endpoints described in `API_CONTRACT.md`.
 - Return local operation identifiers instead of exposing internal database IDs.
 
-## 5. Phase 2 requirements
+## 5. State-changing operation requirements
 
-Implement only after the read-only path is stable:
+- Support the documented download, PSMO, eCO and eUICC-configuration request
+  shapes through typed validation and policy.
+- Encrypt activation codes at rest, omit them from responses/logs and decrypt
+  them only during worker submission.
+- Require explicit confirmation for every state-changing request.
+- Serialize active operations per EID across all facilities.
+- Require a recent profile inventory before profile-state changes and simulate
+  ordered PSMO batch effects before accepting the request.
+- Reject deletion of an enabled/last observed profile and disabling the only
+  enabled profile.
+- Never automatically retry an ambiguous POST; reconcile first.
+- Treat device connectivity as an independent post-operation observation rather
+  than proof supplied by the SGP.32 result.
 
-- Submit a profile download using an activation code.
-- Enable an installed profile using ICCID and `rollback: true` by default.
-- Request device diagnostics before the order.
-- Verify device connectivity after completion.
-- Mark an operation `completed_unverified` when Onomondo succeeds but the device
-  does not return post-change connectivity evidence.
-- Require an explicit privileged override to disable rollback.
+## 6. Restricted operations
 
-## 6. Operations excluded until separately approved
+The backend can validate the documented request surface, but these operations
+require a separately approved recovery runbook and must not be exposed to
+unattended device policy:
 
-- Disable profile.
-- Delete profile.
-- Change associated eIM configuration.
-- Change default SM-DP+ address.
-- Direct ES10b/APDU operations.
-- Automatic profile switching based solely on one failed ping.
-- Accept arbitrary ICCID, EID, activation code or raw Onomondo payload from MQTT.
+- delete or replace eIM trust;
+- change default SM-DP+ or automatic-enable/fallback configuration;
+- edit eIM-local eUICC counters, association tokens or signing material;
+- disable/delete the only recovery profile;
+- direct ES10b/APDU operations;
+- automatic profile switching based solely on one failed health check;
+- arbitrary ICCID, EID, activation code or raw Onomondo payload from MQTT.
 
 ## 7. Onomondo integration rules
 
@@ -133,10 +142,8 @@ Implement only after the read-only path is stable:
 
 ### 8.1 Local operation status
 
-`created -> awaiting_device_precheck -> submitting -> queued -> working ->`
+`created -> submitting -> queued -> working ->`
 `succeeded | failed | absent | timed_out | submission_unknown`
-
-Phase 2 may add `awaiting_device_postcheck` and `completed_unverified`.
 
 ### 8.2 Device status
 
@@ -186,17 +193,20 @@ secret values during startup validation.
 
 ## 12. Acceptance criteria
 
-MVP is accepted when:
+The implementation is accepted when:
 
 1. A clean deployment starts without secrets appearing in output.
 2. Operator authentication is enforced.
 3. Inventory returns the five registered test eUICCs.
-4. A profile refresh produces a local operation and Onomondo resource ID.
+4. A validated order produces a local operation and Onomondo resource ID.
 5. The worker observes `new/work/done` and recognizes success versus
    `procedureError`.
-6. The installed Onomondo profile is persisted and returned by the management API.
+6. Successful profile inventory is persisted and returned by the management API.
 7. The A7670E device agent reports current network diagnostics over MQTTS.
 8. An expired or repeated MQTT command is rejected deterministically.
 9. A device credential cannot read or write another device's topics.
-10. Unit and integration tests described in `TEST_PLAN.md` pass.
+10. Download and profile-state changes are confirmation-gated, serialized per
+    EID and reconciled against a current inventory.
+11. The maintained unit and integration suite described in `tests/README.md`
+    passes.
 
