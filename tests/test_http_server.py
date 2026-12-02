@@ -6,16 +6,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import TCPServer
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from sgp32.api import create_app
 from sgp32.onomondo import Onomondo
 from sgp32.worker import Worker
 
 from tests.conftest import EID, SUCCESS
-from tests.test_mqtt import broker  # noqa: F401
+
+pytestmark = [pytest.mark.integration, pytest.mark.broker]
 
 
-def test_fake_https_onomondo_server(broker, settings, db):  # noqa: F811
+def test_fake_https_onomondo_server(broker, settings, db):
     _, certificates, _ = broker
     received = []
     states = [{"status": "new"}, {"status": "work"}, SUCCESS]

@@ -21,6 +21,8 @@ def test_postgres_migration_and_worker_lease(settings, monkeypatch):
     url = os.environ.get("TEST_POSTGRES_URL")
     if not url:
         pytest.skip("TEST_POSTGRES_URL must point to an empty disposable PostgreSQL database")
+    if os.environ.get("TEST_POSTGRES_CONFIRM_DISPOSABLE") != "yes":
+        pytest.fail("Refusing TEST_POSTGRES_URL without TEST_POSTGRES_CONFIRM_DISPOSABLE=yes")
     monkeypatch.setenv("DATABASE_URL", url)
     command.upgrade(Config("alembic.ini"), "head")
     command.check(Config("alembic.ini"))

@@ -11,13 +11,21 @@ from sgp32_agent.modem import ModemDiagnostics
 from sgp32_agent.serial_transport import SerialTransport
 
 from tests.conftest import EID
-from tests.test_mqtt import broker, receive, wait_for  # noqa: F401
+from tests.support.broker import receive, wait_for
+
+pytestmark = [pytest.mark.hardware, pytest.mark.broker]
 
 
-def test_live_uart_through_local_mqtt(broker, backend, db, tmp_path):  # noqa: F811
+@pytest.fixture
+def hardware_port():
     port = os.environ.get("TEST_HARDWARE_PORT")
     if not port:
         pytest.skip("Set TEST_HARDWARE_PORT explicitly for read-only UART/MQTTS test")
+    return port
+
+
+def test_live_uart_through_local_mqtt(hardware_port, broker, backend, db, tmp_path):
+    port = hardware_port
     factory, _, _ = broker
     api, _, _ = backend
     api.post("/api/v1/euiccs/sync")

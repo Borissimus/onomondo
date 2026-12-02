@@ -1,8 +1,11 @@
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from deploy.local.mock_onomondo import EIDS, create_mock
+
+pytestmark = pytest.mark.integration
 
 
 def test_local_mock_readonly_and_durable(tmp_path):
@@ -68,6 +71,9 @@ def test_local_compose_is_separate_and_loopback_only():
             config["services"][role]["depends_on"]["migrate"]["condition"]
             == "service_completed_successfully"
         )
+    broker_healthcheck = config["services"]["mosquitto"]["healthcheck"]["test"]
+    assert "mosquitto_sub" in broker_healthcheck[1]
+    assert "nc -z" not in broker_healthcheck[1]
 
 
 def test_local_gateway_reresolves_recreated_services():
@@ -105,6 +111,25 @@ def test_production_compose_exposes_only_https_and_mqtts():
     assert "sgp32-api.borissimus.top" in caddyfile
     assert "reverse_proxy api:8000" in caddyfile
     assert "email off" not in caddyfile
+
+
+def test_production_mosquitto_uses_compatible_listener_options():
+    config = Path("deploy/mosquitto/mosquitto.conf").read_text()
+
+    assert "allow_anonymous false" in config
+    assert "listener_allow_anonymous" not in config
+    assert "per_listener_settings" not in config
+    assert "message_size_limit" not in config
+
+
+def test_systemd_runtime_units_require_migrations():
+    migration = Path("deploy/systemd/sgp32-migrate.service").read_text()
+    assert "Type=oneshot" in migration
+    assert "python -m sgp32.migrate" in migration
+    for unit in ("sgp32-api.service", "sgp32-worker.service"):
+        config = Path("deploy/systemd", unit).read_text()
+        assert "Requires=sgp32-migrate.service" in config
+        assert "After=network-online.target sgp32-migrate.service" in config
 
 
 def test_production_image_normalizes_source_permissions_for_runtime_user():
