@@ -1,17 +1,19 @@
 import json
-import os
-import pty
-import select
-import threading
 import time
 from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
 from sgp32_agent.commands import CommandStore, Dispatcher
+from sgp32_agent.config import AgentSettings
+from sgp32_agent.main import check, diagnostics
 from sgp32_agent.modem import ModemDiagnostics, SimulatedModem
+from sgp32_agent.modem_mqtt import ModemMqttBus
 from sgp32_agent.serial_transport import ModemError, SerialTransport
 from sgp32_common.messages import envelope
+from sgp32_common.mqtt import MqttSettings
+
+from tests.support.modem import PTYModem
 
 
 class CountingModem(ModemDiagnostics):
@@ -58,6 +60,7 @@ def test_persistent_replay_and_expiry(tmp_path):
     assert modem.calls == 1
     assert "8945000000000000001" not in json.dumps(result)
     assert "001010123456789" not in json.dumps(result)
+    assert path.stat().st_mode & 0o777 == 0o600
 
 
 def test_unauthorized_malformed_retained_and_raw_at(tmp_path):
@@ -90,44 +93,6 @@ def test_unauthorized_malformed_retained_and_raw_at(tmp_path):
         == "invalid_command_time"
     )
     assert modem.calls == 0
-
-
-class PTYModem:
-    def __init__(self, responder):
-        self.master, self.slave = pty.openpty()
-        self.path = os.ttyname(self.slave)
-        self.commands = []
-        self.responder = responder
-        self.stopped = False
-        self.thread = threading.Thread(target=self.read, daemon=True)
-        self.thread.start()
-
-    def read(self):
-        buffer = b""
-        try:
-            while not self.stopped:
-                if not select.select([self.master], [], [], 0.1)[0]:
-                    continue
-                buffer += os.read(self.master, 1024)
-                while b"\r" in buffer:
-                    raw, _, buffer = buffer.partition(b"\r")
-                    value = raw.decode().strip()
-                    if not value:
-                        continue
-                    self.commands.append(value)
-                    self.responder(self, value)
-        except OSError:
-            pass
-
-    def respond(self, value):
-        os.write(self.master, value.encode())
-
-    def close(self):
-        self.stopped = True
-        self.thread.join(0.5)
-        os.close(self.master)
-        os.close(self.slave)
-        self.thread.join(0.3)
 
 
 @pytest.fixture
@@ -200,9 +165,122 @@ def test_pty_diagnostics():
         result = ModemDiagnostics(transport).collect()
         assert result["registration"] == "registered_roaming"
         assert result["packetAttached"] is True
+        assert result["pdpActive"] is True
+        assert result["roaming"] is True
+        assert result["functionality"] == 1
+        assert result["accessTechnology"] == "LTE"
         assert result["signal"]["csq"] == 24
         assert result["ipAddresses"] == ["192.0.2.2"]
+        assert result["identifiers"]["profileSuffix"] == "000001"
         assert "AT+CIMI" not in pseudo.commands
     finally:
         transport.close()
         pseudo.close()
+
+
+def test_deployment_check_reports_only_non_secret_state(tmp_path):
+    ca = tmp_path / "ca.crt"
+    ca.write_text("public-ca")
+    secret = tmp_path / "mqtt-password"
+    secret.write_text("unique-device-secret")
+    state = tmp_path / "state"
+    state.mkdir()
+    agent = AgentSettings(
+        device_id="device-b",
+        simulate=True,
+        command_db=state / "commands.db",
+    )
+    mqtt = MqttSettings(
+        host="sgp32-mqtt.example",
+        ca=ca,
+        username="device-b",
+        password_file=secret,
+    )
+
+    result = check(agent, mqtt)
+
+    assert result["status"] == "ready"
+    assert result["mqtt"]["credentialLoaded"] is True
+    assert "unique-device-secret" not in json.dumps(result)
+
+
+def test_one_shot_diagnostics_uses_same_sanitized_contract(tmp_path):
+    result = diagnostics(
+        AgentSettings(
+            device_id="device-b",
+            simulate=True,
+            command_db=tmp_path / "commands.db",
+        )
+    )
+
+    assert result["status"] == "succeeded"
+    assert result["registration"] == "registered_roaming"
+    assert result["identifiers"] == {
+        "iccid": "[REDACTED]",
+        "profileSuffix": "000001",
+        "imsi": "not_collected",
+    }
+
+
+class NativeMqttTransport:
+    def __init__(self):
+        self.bus = None
+        self.commands = []
+        self.data = []
+
+    def send_command(self, command, *, timeout=5, prefix=None):
+        self.commands.append(command)
+        result = next(
+            (
+                value
+                for marker, value in (
+                    ("AT+CMQTTSTART", "+CMQTTSTART: 0"),
+                    ("AT+CMQTTCONNECT", "+CMQTTCONNECT: 0,0"),
+                    ("AT+CMQTTSUB=", "+CMQTTSUB: 0,0"),
+                    ("AT+CMQTTPUB=", "+CMQTTPUB: 0,0"),
+                )
+                if command.startswith(marker)
+            ),
+            None,
+        )
+        if result:
+            self.bus.handle_urc(result)
+        return []
+
+    def send_data_command(self, command, data, *, timeout=15):
+        self.data.append((command, data))
+        return []
+
+
+def test_modem_native_mqtt_uses_tls_contract_and_receives_command(tmp_path):
+    ca = tmp_path / "ca.crt"
+    ca.write_text("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----\n")
+    transport = NativeMqttTransport()
+    settings = MqttSettings(
+        host="sgp32-mqtt.example",
+        port=8883,
+        ca=ca,
+        username="device-b",
+        password="unique-device-secret",
+    )
+    bus = ModemMqttBus(transport, settings, "agent-device-b")
+    transport.bus = bus
+    bus.subscribe("devices/device-b/commands")
+
+    bus._connect()
+    bus.publish("devices/device-b/status", {"state": "online"}, retain=True)
+
+    assert bus.connected.is_set()
+    assert 'AT+CSSLCFG="authmode",0,1' in transport.commands
+    assert 'AT+CSSLCFG="enableSNI",0,1' in transport.commands
+    assert any(command.startswith("AT+CMQTTCONNECT=0,") for command in transport.commands)
+    assert any(command.startswith("AT+CMQTTSUBTOPIC=0,") for command, _ in transport.data)
+    assert any(command.startswith("AT+CMQTTPAYLOAD=0,") for command, _ in transport.data)
+
+    bus.handle_urc("+CMQTTRXSTART: 0,25,2")
+    bus.handle_urc("+CMQTTRXTOPIC: 0,25")
+    bus.handle_urc("devices/device-b/commands")
+    bus.handle_urc("+CMQTTRXPAYLOAD: 0,2")
+    bus.handle_urc("{}")
+    bus.handle_urc("+CMQTTRXEND: 0")
+    assert bus.inbox.get_nowait() == ("devices/device-b/commands", b"{}", False)

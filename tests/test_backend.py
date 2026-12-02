@@ -6,7 +6,8 @@ import httpx
 import pytest
 from alembic import command
 from alembic.config import Config
-from sgp32.onomondo import Onomondo, UpstreamError, normalize, retry_delay
+from sgp32.onomondo import Onomondo, UpstreamError, retry_delay
+from sgp32.outcomes import normalize_profile_inventory
 from sgp32.storage import AuditEvent, Operation, Outbox
 from sgp32.worker import Worker
 from sqlalchemy import select
@@ -52,7 +53,58 @@ def test_success_flow(backend, db, settings):
             s.scalar(select(Outbox).order_by(Outbox.created_at.desc())).payload["payload"]["state"]
             == "succeeded"
         )
-        assert len(list(s.scalars(select(AuditEvent)))) >= 7
+        transitions = list(
+            s.scalars(
+                select(AuditEvent).where(
+                    AuditEvent.action == "operation.transition",
+                    AuditEvent.target == op_id,
+                )
+            )
+        )
+        assert [event.decision for event in transitions] == ["queued", "working", "succeeded"]
+
+
+def test_unchanged_poll_does_not_duplicate_audit_or_outbox(backend, db, settings):
+    op_id = refresh(backend)
+    _, fake, upstream = backend
+    fake.states = [{"status": "new"}, {"status": "new"}, {"status": "work"}]
+    worker, now = Worker(db, upstream, settings), time.time()
+
+    worker.tick(now)
+    worker.tick(now + 15)
+    with db.session() as session:
+        first_outbox = len(list(session.scalars(select(Outbox))))
+        first_audit = len(
+            list(
+                session.scalars(
+                    select(AuditEvent).where(
+                        AuditEvent.action == "operation.transition",
+                        AuditEvent.target == op_id,
+                    )
+                )
+            )
+        )
+
+    worker.tick(now + 30)
+    with db.session() as session:
+        assert len(list(session.scalars(select(Outbox)))) == first_outbox
+        assert (
+            len(
+                list(
+                    session.scalars(
+                        select(AuditEvent).where(
+                            AuditEvent.action == "operation.transition",
+                            AuditEvent.target == op_id,
+                        )
+                    )
+                )
+            )
+            == first_audit
+        )
+
+    worker.tick(now + 45)
+    with db.session() as session:
+        assert len(list(session.scalars(select(Outbox)))) == first_outbox + 1
 
 
 @pytest.mark.parametrize(
@@ -156,7 +208,7 @@ def test_validation_redaction_and_correlation(backend):
 
 
 def test_outcomes_and_delays():
-    state, profiles, _ = normalize(SUCCESS)
+    state, profiles, _ = normalize_profile_inventory(SUCCESS)
     assert state == "succeeded" and profiles[0]["iccid"] == ICCID
     assert retry_delay("91", 0) >= 91
     assert retry_delay("bad", 0, 1) >= 10
@@ -199,7 +251,7 @@ def test_unusable_post_response_is_unknown(settings, response):
     from sgp32.onomondo import SubmissionUnknown
 
     with pytest.raises(SubmissionUnknown):
-        upstream.submit(EID)
+        upstream.submit_order("psmo", {"eidValue": EID, "order": {"psmo": []}})
 
 
 def test_timeout_and_manual_get_only_reconciliation(backend, db, settings):
@@ -225,7 +277,7 @@ def test_timeout_and_manual_get_only_reconciliation(backend, db, settings):
 def test_schema_drift_never_becomes_success(settings):
     for status in (None, [], {}, 12):
         with pytest.raises(UpstreamError):
-            normalize({"status": status})
+            normalize_profile_inventory({"status": status})
     upstream = Onomondo(settings, httpx.MockTransport(lambda _: httpx.Response(200, json={})))
     with pytest.raises(UpstreamError, match="schema"):
         upstream.inventory()
@@ -303,5 +355,5 @@ def test_hosted_inventory_wrapper_and_sensitive_metadata(settings):
     result = upstream.inventory()
     assert result == [{"eidValue": EID, "id": "synthetic-card", "consumer_euicc": False}]
     payload["pagination"] = {"has_more": True, "next_page": "unconfirmed-cursor"}
-    with pytest.raises(UpstreamError, match="inventory_pagination_unconfirmed"):
+    with pytest.raises(UpstreamError, match="upstream_schema_error"):
         upstream.inventory()

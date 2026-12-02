@@ -1,28 +1,24 @@
 import json
-import os
 import queue
-import shutil
 import socket
 import ssl
-import subprocess
 import time
-from pathlib import Path
 from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
 from sgp32.mqtt import BackendMessaging
-from sgp32.storage import Device, DeviceCommand, Observation
+from sgp32.storage import Device, DeviceCommand, Observation, Outbox
 from sgp32.worker import Worker
 from sgp32_agent.commands import CommandStore, Dispatcher
 from sgp32_agent.modem import ModemDiagnostics, SimulatedModem
 from sgp32_agent.serial_transport import SerialTransport
 from sgp32_common.messages import envelope, now_iso
-from sgp32_common.mqtt import MqttBus, MqttSettings
 from sqlalchemy import select
 
 from tests.conftest import EID, SUCCESS
-from tests.test_agent import PTYModem
+from tests.support.broker import receive, wait_for
+from tests.support.modem import PTYModem
 
 
 def test_presence_preserves_diagnostics_only_for_current_session(backend, db):
@@ -74,143 +70,50 @@ def test_presence_preserves_diagnostics_only_for_current_session(backend, db):
     assert state() == "online_unregistered"
 
 
-def wait_for(predicate, timeout=5):
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        if predicate():
-            return
-        time.sleep(0.02)
-    raise AssertionError("condition timeout")
-
-
-def receive(bus, topic, timeout=5):
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        try:
-            actual, raw, retained = bus.inbox.get(timeout=0.1)
-            if actual == topic:
-                return json.loads(raw), retained
-        except queue.Empty:
-            pass
-    raise AssertionError("message timeout for " + topic)
-
-
-@pytest.fixture(scope="module")
-def broker(tmp_path_factory):
-    mosquitto = shutil.which("mosquitto")
-    passwd = shutil.which("mosquitto_passwd")
-    if not mosquitto or not passwd or not shutil.which("openssl"):
-        pytest.skip("Local Mosquitto, mosquitto_passwd and openssl required")
-    root = tmp_path_factory.mktemp("mqtt-tls")
-
-    def run(*args):
-        subprocess.run(args, cwd=root, check=True, capture_output=True)
-
-    run(
-        "openssl",
-        "req",
-        "-x509",
-        "-newkey",
-        "rsa:2048",
-        "-nodes",
-        "-days",
-        "1",
-        "-keyout",
-        "ca.key",
-        "-out",
-        "ca.crt",
-        "-subj",
-        "/CN=SGP32 test CA",
-        "-addext",
-        "keyUsage=critical,keyCertSign,cRLSign",
-        "-addext",
-        "basicConstraints=critical,CA:TRUE",
-    )
-    run(
-        "openssl",
-        "req",
-        "-newkey",
-        "rsa:2048",
-        "-nodes",
-        "-keyout",
-        "server.key",
-        "-out",
-        "server.csr",
-        "-subj",
-        "/CN=localhost",
-    )
-    (root / "extensions").write_text("subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n")
-    run(
-        "openssl",
-        "x509",
-        "-req",
-        "-in",
-        "server.csr",
-        "-CA",
-        "ca.crt",
-        "-CAkey",
-        "ca.key",
-        "-CAcreateserial",
-        "-days",
-        "1",
-        "-extfile",
-        "extensions",
-        "-out",
-        "server.crt",
-    )
-    passwords = {name: str(uuid4()) for name in ("backend", "device-a", "device-b")}
-    password_file = root / "passwords"
-    password_file.write_text("".join(f"{user}:{value}\n" for user, value in passwords.items()))
-    run(passwd, "-U", str(password_file))
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    config = Path("deploy/mosquitto/mosquitto.conf").read_text()
-    config = config.replace("listener 8883", f"listener {port} 127.0.0.1")
-    config = config.replace("/mosquitto/secrets/", str(root) + "/")
-    config = config.replace("/mosquitto/config/acl", str(Path("deploy/mosquitto/acl").resolve()))
-    config = config.replace("persistence true", "persistence false")
-    config = config.replace("persistence_location /mosquitto/data/", "")
-    if os.getuid() == 0:
-        config += "\nuser root\n"
-    (root / "mosquitto.conf").write_text(config)
-    process = subprocess.Popen(
-        [mosquitto, "-c", str(root / "mosquitto.conf")],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-
-    def listening():
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                return True
-        except OSError:
-            assert process.poll() is None, "Mosquitto startup failed"
-            return False
-
-    wait_for(listening)
-    clients = []
-
-    def factory(user, *, host="localhost", password=None, will=None, start=True):
-        settings = MqttSettings(
-            host=host,
-            port=port,
-            ca=root / "ca.crt",
-            username=user,
-            password=password or passwords[user],
+def test_messaging_retention_removes_only_expired_delivered_data(backend, db, monkeypatch):
+    client, _, _ = backend
+    client.post("/api/v1/euiccs/sync")
+    client.post("/api/v1/devices", json={"device_id": "device-a", "name": "A", "eid": EID})
+    now = 10_000.0
+    with db.session() as session:
+        session.add_all(
+            [
+                Outbox(topic="old/delivered", payload={}, delivered=True, created_at=now - 200),
+                Outbox(topic="old/pending", payload={}, delivered=False, created_at=now - 200),
+                Outbox(topic="new/delivered", payload={}, delivered=True, created_at=now - 50),
+                Observation(
+                    message_id=str(uuid4()),
+                    device_id="device-a",
+                    payload={},
+                    observed_at=now - 200,
+                ),
+                Observation(
+                    message_id=str(uuid4()),
+                    device_id="device-a",
+                    payload={},
+                    observed_at=now - 50,
+                ),
+            ]
         )
-        bus = MqttBus(settings, "test-" + str(uuid4()), will)
-        clients.append(bus)
-        if start:
-            bus.start()
-            wait_for(bus.connected.is_set)
-        return bus
-
-    yield factory, root, port
-    for bus in clients:
-        bus.stop()
-    process.terminate()
-    process.wait(timeout=5)
+    bus = Mock()
+    bus.connected.is_set.return_value = False
+    bus.inbox = queue.Queue()
+    messaging = BackendMessaging(
+        db,
+        bus,
+        outbox_retention=100,
+        observation_retention=100,
+        cleanup_interval=60,
+    )
+    monkeypatch.setattr("sgp32.mqtt.time.time", lambda: now)
+    messaging.flush()
+    with db.session() as session:
+        assert {row.topic for row in session.scalars(select(Outbox))} == {
+            "old/pending",
+            "new/delivered",
+        }
+        observations = list(session.scalars(select(Observation)))
+        assert len(observations) == 1 and observations[0].observed_at == now - 50
 
 
 @pytest.mark.broker

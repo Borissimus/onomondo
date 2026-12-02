@@ -3,11 +3,14 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from argon2 import PasswordHasher
+from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from sgp32.api import create_app
 from sgp32.config import Settings
 from sgp32.onomondo import Onomondo
 from sgp32.storage import Database
+
+pytest_plugins = ("tests.support.broker",)
 
 EID = "89000000000000000000000000000001"
 ICCID = "8945000000000000001"
@@ -37,6 +40,7 @@ def settings(tmp_path):
         database_url=f"sqlite:///{tmp_path}/test.db",
         onomondo_api_key="unit-test-only",
         operator_password_hash=PasswordHasher(time_cost=1, memory_cost=8192).hash("test"),
+        operation_encryption_key=Fernet.generate_key().decode(),
     )
 
 
