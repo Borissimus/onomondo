@@ -1,4 +1,4 @@
-"""Only the three guide-confirmed paths. Hosted wire shape requires confirmation."""
+"""Validated Onomondo eSIM IoT REST API adapter."""
 
 import math
 import random
@@ -13,11 +13,11 @@ from urllib.parse import quote
 
 import httpx
 from prometheus_client import Counter
-from sgp32_common.security import scrub
 
 from sgp32.config import Settings
 
 HTTP_CODES = Counter("onomondo_http_responses_total", "Upstream responses", ["status"])
+FACILITIES = frozenset({"download", "psmo", "eco", "edr", "euicc"})
 
 
 class UpstreamError(Exception):
@@ -122,11 +122,47 @@ class Onomondo:
                 raise UpstreamError("upstream_transport_error", retryable=True) from None
             raise
 
+    def page(self, path: str, *, limit: int = 100) -> list[Any]:
+        """Read every keyset-paginated page without silently returning partial data."""
+        if not 1 <= limit <= 100:
+            raise UpstreamError("invalid_page_limit")
+        rows: list[Any] = []
+        cursor: str | None = None
+        seen: set[str] = set()
+        while True:
+            suffix = ""
+            if cursor:
+                suffix = f"?limit={limit}&next_page=" + quote(cursor, safe="")
+            value = self.request("GET", path + suffix)
+            # Compatibility with the early beta response used by the original prototype.
+            if isinstance(value, list) and not cursor:
+                return value
+            if not isinstance(value, dict) or not isinstance(value.get("data"), list):
+                raise UpstreamError("upstream_schema_error")
+            pagination = value.get("pagination")
+            if not isinstance(pagination, dict) or not isinstance(pagination.get("has_more"), bool):
+                raise UpstreamError("upstream_schema_error")
+            rows.extend(value["data"])
+            if not pagination["has_more"]:
+                if pagination.get("next_page") is not None:
+                    raise UpstreamError("upstream_schema_error")
+                return rows
+            cursor = pagination.get("next_page")
+            if not isinstance(cursor, str) or not cursor or cursor in seen:
+                raise UpstreamError("upstream_schema_error")
+            seen.add(cursor)
+
+    def eim_info(self) -> dict[str, Any]:
+        value = self.request("GET", "eim")
+        if not isinstance(value, dict):
+            raise UpstreamError("upstream_schema_error")
+        return value
+
     def inventory(self) -> list[dict[str, Any]]:
         budget = time.monotonic() + 45
         for attempt in range(3):
             try:
-                value = self.request("GET", "euicc")
+                value = self.page("euicc")
                 break
             except UpstreamError as exc:
                 delay = max(
@@ -135,16 +171,8 @@ class Onomondo:
                 if not exc.retryable or attempt == 2 or time.monotonic() + delay >= budget:
                     raise
                 self.sleep(delay)
-        if isinstance(value, dict):
-            pagination = value.get("pagination")
-            if not isinstance(pagination, dict) or not isinstance(pagination.get("has_more"), bool):
-                raise UpstreamError("upstream_schema_error")
-            if pagination["has_more"]:
-                # The hosted pagination request contract is not yet authenticated/documented.
-                # Never silently return an incomplete organization inventory.
-                raise UpstreamError("inventory_pagination_unconfirmed")
-            data = value.get("data")
-            if not isinstance(data, list) or any(not isinstance(row, dict) for row in data):
+        if isinstance(value, list) and value and "eid_value" in value[0]:
+            if any(not isinstance(row, dict) for row in value):
                 raise UpstreamError("upstream_schema_error")
             # Observed hosted shape. Association tokens and key material are not inventory metadata.
             allowed = {"id", "counter_value", "consumer_euicc", "created_at", "updated_at"}
@@ -153,7 +181,7 @@ class Onomondo:
                     "eidValue": row.get("eid_value"),
                     **{key: item for key, item in row.items() if key in allowed},
                 }
-                for row in data
+                for row in value
             ]
         if not isinstance(value, list) or any(
             not isinstance(row, dict) or not re.fullmatch(r"\d{32}", str(row.get("eidValue", "")))
@@ -162,79 +190,53 @@ class Onomondo:
             raise UpstreamError("upstream_schema_error")
         return value
 
-    def submit(self, eid: str) -> str:
-        value = self.request("POST", "orders/psmo", profile_request(eid))
+    @staticmethod
+    def facility(value: str) -> str:
+        if value not in FACILITIES:
+            raise UpstreamError("invalid_facility")
+        return value
+
+    def submit_order(self, facility: str, body: dict[str, Any]) -> str:
+        facility = self.facility(facility)
+        value = self.request("POST", f"orders/{facility}", body)
         resource = value.get("resourceId") if isinstance(value, dict) else None
         if not isinstance(resource, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", resource):
             raise SubmissionUnknown()
         return resource
 
-    def poll(self, resource: str) -> dict[str, Any]:
+    def poll_order(self, facility: str, resource: str) -> dict[str, Any]:
+        facility = self.facility(facility)
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", resource):
             raise UpstreamError("invalid_resource_id")
-        value = self.request("GET", "orders/psmo/" + quote(resource, safe=""))
+        value = self.request("GET", f"orders/{facility}/" + quote(resource, safe=""))
         if not isinstance(value, dict):
             raise UpstreamError("upstream_schema_error")
         return value
 
+    def list_orders(self, facility: str) -> list[str]:
+        rows = self.page(f"orders/{self.facility(facility)}")
+        if any(not isinstance(item, str) for item in rows):
+            raise UpstreamError("upstream_schema_error")
+        return rows
 
-def normalize(value: dict[str, Any]) -> tuple[str, list[dict[str, Any]], str | None]:
-    status = value.get("status")
-    if not isinstance(status, str):
-        raise UpstreamError("upstream_schema_error")
-    if status in {"new", "work", "absent"}:
-        return {"new": "queued", "work": "working", "absent": "absent"}[status], [], None
-    if status != "done":
-        raise UpstreamError("upstream_schema_error")
-    outcome = value.get("outcome")
-    if not isinstance(outcome, list) or len(outcome) != 1 or not isinstance(outcome[0], dict):
-        return "failed", [], "unrecognized_outcome"
-    item = outcome[0]
-    if "procedureError" in item:
-        return "failed", [], "procedure_error"
-    result = item.get("listProfileInfoResult")
-    if (
-        set(item) != {"listProfileInfoResult"}
-        or not isinstance(result, dict)
-        or result.get("finalResult") != "successResult"
-        or "procedureError" in result
-    ):
-        return "failed", [], "unsuccessful_outcome"
-    rows = result.get("profileInfoList")
-    if not isinstance(rows, list):
-        return "failed", [], "invalid_profile_inventory"
-    profiles = []
-    seen = set()
-    for row in rows:
-        if not isinstance(row, dict):
-            return "failed", [], "invalid_profile_inventory"
-        iccid = row.get("iccid")
-        # Conventional ICCIDs are not byte-swapped. BCD encodings require a confirmed adapter.
-        if not isinstance(iccid, str) or not re.fullmatch(r"\d{18,22}", iccid) or iccid in seen:
-            return "failed", [], "invalid_profile_inventory"
-        seen.add(iccid)
-        fields = {
-            "name": "profileName",
-            "provider": "serviceProviderName",
-            "profile_class": "profileClass",
-            "state": "profileState",
-        }
-        normalized: dict[str, Any] = {"iccid": iccid}
-        for local, remote in fields.items():
-            val = row.get(remote)
-            if val is not None and (
-                not isinstance(val, str)
-                or len(val) > (32 if local in {"profile_class", "state"} else 128)
-            ):
-                return "failed", [], "invalid_profile_inventory"
-            normalized[local] = val
-        fallback = row.get("fallbackAttribute")
-        if fallback is not None and not isinstance(fallback, bool):
-            return "failed", [], "invalid_profile_inventory"
-        normalized["fallback"] = fallback
-        profiles.append(normalized)
-    return "succeeded", profiles, None
+    def delete_order(self, facility: str, resource: str) -> str:
+        facility = self.facility(facility)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", resource):
+            raise UpstreamError("invalid_resource_id")
+        value = self.request("DELETE", f"orders/{facility}/" + quote(resource, safe=""))
+        status = value.get("status") if isinstance(value, dict) else None
+        if status not in {"deleted", "absent"}:
+            raise UpstreamError("upstream_schema_error")
+        return status
 
+    def all_orders(self) -> list[dict[str, Any]]:
+        value = self.page("rest")
+        if any(not isinstance(row, dict) for row in value):
+            raise UpstreamError("upstream_schema_error")
+        return value
 
-def safe_raw(value: dict[str, Any]) -> dict[str, Any]:
-    return dict(scrub(value, identifiers=False))
+    def work(self) -> list[dict[str, Any]]:
+        value = self.page("work")
+        if any(not isinstance(row, dict) for row in value):
+            raise UpstreamError("upstream_schema_error")
+        return value

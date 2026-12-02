@@ -25,6 +25,7 @@ x-environment: &backend-environment
   MQTT_CA: /run/secrets/ca_crt
   MQTT_USERNAME: backend
   MQTT_PASSWORD_FILE: /run/secrets/backend_mqtt_password
+  OPERATION_ENCRYPTION_KEY_FILE: /run/secrets/operation_encryption_key
 
 x-backend-secrets: &backend-secrets
   - database_url
@@ -32,6 +33,7 @@ x-backend-secrets: &backend-secrets
   - mock_api_key
   - ca_crt
   - backend_mqtt_password
+  - operation_encryption_key
 
 services:
   gateway:
@@ -75,9 +77,16 @@ services:
       - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
       - ../mosquitto/acl:/mosquitto/config/acl:ro
       - mosquitto-data:/mosquitto/data
-    secrets: [ca_crt, mqtt_crt, mqtt_key, mqtt_passwords]
+    secrets: [ca_crt, mqtt_crt, mqtt_key, mqtt_passwords, device_a_password]
     healthcheck:
-      test: ['CMD', 'nc', '-z', '127.0.0.1', '8883']
+      test:
+        - CMD-SHELL
+        - >-
+          mosquitto_sub -h 127.0.0.1 -p 8883
+          --cafile /run/secrets/ca_crt
+          -u device-a -P "$$(cat /run/secrets/device_a_password)"
+          -t devices/device-a/commands -W 1;
+          rc=$$?; [ "$$rc" -eq 0 ] || [ "$$rc" -eq 27 ]
       interval: 2s
       timeout: 3s
       retries: 30
@@ -160,6 +169,7 @@ services:
       - mock_api_key
       - ca_crt
       - backend_mqtt_password
+      - operation_encryption_key
       - api_crt
       - api_key
     depends_on:
@@ -221,6 +231,8 @@ secrets:
     file: ../../.local/sgp32/mock_api_key
   backend_mqtt_password:
     file: ../../.local/sgp32/backend_mqtt_password
+  operation_encryption_key:
+    file: ../../.local/sgp32/operation_encryption_key
   device_a_password:
     file: ../../.local/sgp32/device_a_password
   mqtt_passwords:

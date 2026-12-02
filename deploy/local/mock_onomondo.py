@@ -4,7 +4,7 @@ import json
 import os
 import secrets
 import sqlite3
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from typing import Annotated, Any
 from uuid import uuid4
@@ -17,7 +17,7 @@ EIDS = [str(89000000000000000000000000000001 + index) for index in range(5)]
 def create_mock(database: Path, key_file: Path) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]
-        with sqlite3.connect(database) as db:
+        with closing(sqlite3.connect(database)) as db, db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS orders "
                 "(id TEXT PRIMARY KEY, request TEXT NOT NULL, polls INTEGER NOT NULL)"
@@ -58,13 +58,13 @@ def create_mock(database: Path, key_file: Path) -> FastAPI:
         }:
             raise HTTPException(422, "Only synthetic listProfileInfo is supported")
         resource_id = str(uuid4())
-        with sqlite3.connect(database) as db:
+        with closing(sqlite3.connect(database)) as db, db:
             db.execute("INSERT INTO orders VALUES (?, ?, 0)", (resource_id, json.dumps(body)))
         return {"resourceId": resource_id}
 
     @app.get("/api/orders/psmo/{resource_id}", dependencies=[Depends(authenticate)])
     def poll(resource_id: str) -> dict[str, Any]:
-        with sqlite3.connect(database) as db:
+        with closing(sqlite3.connect(database)) as db, db:
             # Serialize GET state advances, including across processes/restarts.
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(

@@ -17,7 +17,7 @@ class Envelope(StrictModel):
     messageId: UUID
     timestamp: AwareDatetime
     correlationId: UUID
-    type: str
+    type: str = Field(min_length=1, max_length=128, pattern=r"^[a-z0-9._-]+$")
     payload: dict[str, Any]
 
 
@@ -28,21 +28,41 @@ class DiagnosticsRequest(StrictModel):
     includeSensitiveIdentifiers: bool = False
 
 
+class OperatorInfo(StrictModel):
+    name: str | None = Field(default=None, max_length=128)
+    mcc: str | None = Field(default=None, pattern=r"^[0-9]{3}$")
+    mnc: str | None = Field(default=None, pattern=r"^[0-9]{2,3}$")
+
+
+class SignalInfo(StrictModel):
+    csq: int | None = Field(default=None, ge=0, le=31)
+
+
+class IdentifierInfo(StrictModel):
+    iccid: Literal["[REDACTED]", "unavailable"] = "unavailable"
+    profileSuffix: str | None = Field(default=None, pattern=r"^[0-9]{6}$")
+    imsi: Literal["[REDACTED]", "not_collected", "unavailable"] = "not_collected"
+
+
 class DiagnosticsResult(StrictModel):
     commandId: UUID
     status: Literal["succeeded", "failed", "rejected"]
     reason: str | None = Field(default=None, max_length=128)
     registration: str = Field(default="unknown", max_length=64)
-    operator: dict[str, str] = Field(default_factory=dict)
+    operator: OperatorInfo = Field(default_factory=OperatorInfo)
     packetAttached: bool = False
-    signal: dict[str, int | None] = Field(default_factory=dict)
+    pdpActive: bool = False
+    roaming: bool = False
+    functionality: int | None = Field(default=None, ge=0, le=4)
+    accessTechnology: str | None = Field(default=None, max_length=32)
+    signal: SignalInfo = Field(default_factory=SignalInfo)
     ipAddresses: list[str] = Field(default_factory=list, max_length=16)
     errors: list[str] = Field(default_factory=list, max_length=32)
     identity: str | None = Field(default=None, max_length=256)
     simReady: bool = False
     pdpContexts: list[str] = Field(default_factory=list, max_length=16)
     # Agent always masks identifiers on MQTT. Explicit IMSI collection is local only.
-    identifiers: dict[str, str] = Field(default_factory=dict)
+    identifiers: IdentifierInfo = Field(default_factory=IdentifierInfo)
 
 
 class Presence(StrictModel):

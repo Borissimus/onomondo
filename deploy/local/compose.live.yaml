@@ -1,6 +1,6 @@
-# Read-only hosted Onomondo validation overlay.
+# Hosted Onomondo integration overlay.
 # Use only together with deploy/local/compose.yaml and only after creating the
-# ignored .local/sgp32-live/onomondo_api_key file described in LIVE_LOCAL.md.
+# ignored .local/sgp32-live/onomondo_api_key operator secret.
 name: sgp32-live
 
 services:
@@ -16,8 +16,8 @@ services:
       ONOMONDO_API_KEY_FILE: /run/secrets/onomondo_api_key
       ONOMONDO_API_URL: https://app.esim-iot.onomondo.com/api
       ONOMONDO_CA_FILE: /etc/ssl/certs/ca-certificates.crt
-      # The inventory and listProfileInfo contracts are confirmed by observed
-      # hosted responses. This does not authorize any profile-changing operation.
+      # The hosted schema has been confirmed. Live state-changing operations
+      # still require the backend confirmation and policy controls.
       ONOMONDO_SCHEMA_CONFIRMED: 'true'
     secrets: !override
       - database_url
@@ -25,6 +25,7 @@ services:
       - onomondo_api_key
       - ca_crt
       - backend_mqtt_password
+      - operation_encryption_key
       - api_crt
       - api_key
     networks: !override [default, edge]
@@ -41,6 +42,7 @@ services:
       - onomondo_api_key
       - ca_crt
       - backend_mqtt_password
+      - operation_encryption_key
     networks: !override [default, edge]
     depends_on: !override
       migrate:

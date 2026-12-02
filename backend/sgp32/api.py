@@ -5,7 +5,6 @@ import secrets
 import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -17,7 +16,6 @@ from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
-from pydantic import BaseModel, ConfigDict, Field
 from sgp32_common.messages import envelope
 from sgp32_common.security import configure_logging, scrub
 from sqlalchemy import select, text
@@ -26,7 +24,12 @@ from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from sgp32.config import Settings
-from sgp32.onomondo import Onomondo, UpstreamError, profile_request
+from sgp32.onomondo import FACILITIES, Onomondo, UpstreamError, profile_request
+from sgp32.operations import InvalidOrder, facility_from_request, validate_order
+from sgp32.policy import PolicyViolation, enforce_profile_policy
+from sgp32.presentation import row_dict, timestamp
+from sgp32.schemas import BindDevice, DeleteConfirmation, OrderSubmission, Reconcile
+from sgp32.sealed import SealedPayloadError, seal, unseal
 from sgp32.storage import (
     Database,
     Device,
@@ -42,32 +45,6 @@ from sgp32.storage import (
 )
 
 basic = HTTPBasic(auto_error=False)
-
-
-class BindDevice(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    device_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
-    name: str = Field(min_length=1, max_length=128)
-    eid: str = Field(pattern=r"^\d{32}$")
-
-
-class Reconcile(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    resourceId: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
-
-
-def timestamp(value: float | None) -> str | None:
-    return datetime.fromtimestamp(value, UTC).isoformat().replace("+00:00", "Z") if value else None
-
-
-def row_dict(row: Any) -> dict[str, Any]:
-    value = {column.key: getattr(row, column.key) for column in row.__table__.columns}
-    for key in list(value):
-        if key.endswith("_at") or key in {"last_seen", "next_poll", "deadline"}:
-            value[key] = timestamp(value[key])
-    for key in ("active_eid", "lease_token", "lease_until", "attempts"):
-        value.pop(key, None)
-    return dict(scrub(value, identifiers=False))
 
 
 def create_app(
@@ -89,7 +66,7 @@ def create_app(
         database.engine.dispose()
 
     app = FastAPI(
-        title="Read-only SGP.32 prototype",
+        title="SGP.32 fleet management backend",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
@@ -310,6 +287,30 @@ def create_app(
 
         return mutation(request, {}, 200, action)
 
+    @router.get("/upstream/eim")
+    def upstream_eim() -> Any:
+        return scrub(client.eim_info(), identifiers=False)
+
+    @router.get("/upstream/orders")
+    def upstream_orders() -> Any:
+        return {"items": scrub(client.all_orders(), identifiers=False)}
+
+    @router.get("/upstream/work")
+    def upstream_work() -> Any:
+        return {"items": scrub(client.work(), identifiers=False)}
+
+    @router.get("/upstream/orders/{facility}")
+    def upstream_order_ids(facility: str) -> Any:
+        if facility not in FACILITIES:
+            raise HTTPException(404, "unknown_facility")
+        return {"items": client.list_orders(facility)}
+
+    @router.get("/upstream/orders/{facility}/{resource_id}")
+    def upstream_order(facility: str, resource_id: str) -> Any:
+        if facility not in FACILITIES:
+            raise HTTPException(404, "unknown_facility")
+        return scrub(client.poll_order(facility, resource_id), identifiers=False)
+
     @router.get("/euiccs")
     def euiccs(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)) -> Any:
         with database.session() as s:
@@ -396,6 +397,78 @@ def create_app(
 
         return mutation(request, {}, 202, action)
 
+    @router.post("/euiccs/{eid}/orders/{facility}", status_code=202)
+    def create_order(
+        request: Request, eid: str, facility: str, body: OrderSubmission
+    ) -> JSONResponse:
+        if facility not in FACILITIES:
+            raise HTTPException(404, "unknown_facility")
+        try:
+            order, operation_type, confirmation_required = validate_order(facility, body.order)
+        except InvalidOrder as exc:
+            raise HTTPException(422, str(exc)) from None
+        if confirmation_required and not body.confirm:
+            raise HTTPException(409, "explicit_confirmation_required")
+
+        def action(s: Session) -> dict[str, Any]:
+            require(s, Euicc, eid)
+            try:
+                enforce_profile_policy(
+                    s,
+                    eid,
+                    order,
+                    inventory_max_age=config.profile_inventory_max_age,
+                )
+            except PolicyViolation as exc:
+                raise HTTPException(409, str(exc)) from None
+            op = Operation(
+                eid=eid,
+                active_eid=eid,
+                operation_type=operation_type,
+                requested_by=config.operator_username,
+                correlation_id=request.state.correlation_id,
+                request=(
+                    seal(
+                        {"eidValue": eid, "order": order},
+                        config.operation_encryption_key.get_secret_value(),
+                    )
+                    if facility == "download" and config.operation_encryption_key
+                    else {"eidValue": eid, "order": order}
+                ),
+                deadline=time.time() + config.operation_timeout,
+            )
+            s.add(op)
+            s.flush()
+            return {
+                "operationId": op.operation_id,
+                "operationType": operation_type,
+                "facility": facility,
+            }
+
+        if facility == "download" and not config.operation_encryption_key:
+            raise HTTPException(503, "operation_encryption_key_required")
+        try:
+            return mutation(request, body.model_dump(), 202, action)
+        except SealedPayloadError as exc:
+            raise HTTPException(503, str(exc)) from None
+
+    @router.delete("/upstream/orders/{facility}/{resource_id}")
+    def delete_upstream_order(
+        request: Request, facility: str, resource_id: str, body: DeleteConfirmation
+    ) -> JSONResponse:
+        if facility not in FACILITIES:
+            raise HTTPException(404, "unknown_facility")
+        if not body.confirm:
+            raise HTTPException(409, "explicit_confirmation_required")
+
+        def action(_: Session) -> dict[str, Any]:
+            current = client.poll_order(facility, resource_id)
+            if current.get("status") == "work":
+                raise HTTPException(409, "cannot_delete_work_order")
+            return {"status": client.delete_order(facility, resource_id)}
+
+        return mutation(request, body.model_dump(), 200, action)
+
     @router.get("/euiccs/{eid}/profiles")
     def profiles(eid: str) -> Any:
         with database.session() as s:
@@ -452,8 +525,18 @@ def create_app(
             if not resource:
                 raise HTTPException(409, "resource_id_required_no_resubmission")
             # GET only. Verify resource binding before associating an unknown submission.
-            result = client.poll(resource)
-            if result.get("resource") != op.request:
+            try:
+                stored_request = unseal(
+                    op.request,
+                    config.operation_encryption_key.get_secret_value()
+                    if config.operation_encryption_key
+                    else None,
+                )
+                facility = facility_from_request(stored_request)
+            except (InvalidOrder, SealedPayloadError):
+                raise HTTPException(409, "invalid_stored_order") from None
+            result = client.poll_order(facility, resource)
+            if result.get("resource") != stored_request:
                 raise HTTPException(409, "resource_binding_mismatch")
             op.resource_id, op.state = resource, "queued"
             op.error, op.next_poll = None, time.time() + config.poll_interval

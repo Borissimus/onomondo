@@ -9,6 +9,7 @@ from sqlalchemy import (
     Boolean,
     Float,
     ForeignKey,
+    Index,
     String,
     UniqueConstraint,
     create_engine,
@@ -61,6 +62,10 @@ class Profile(Base):
 
 class Operation(Base):
     __tablename__ = "operations"
+    __table_args__ = (
+        Index("ix_operations_worker_schedule", "state", "next_poll", "lease_until"),
+        Index("ix_operations_created_at", "created_at"),
+    )
     operation_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     eid: Mapped[str] = mapped_column(ForeignKey("euiccs.eid"), index=True)
     # Unique while active, NULL after a known terminal result. Also serializes refreshes.
@@ -84,6 +89,7 @@ class Operation(Base):
 
 class DeviceCommand(Base):
     __tablename__ = "device_commands"
+    __table_args__ = (Index("ix_device_commands_state_expires_at", "state", "expires_at"),)
     command_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     device_id: Mapped[str] = mapped_column(ForeignKey("devices.device_id"), index=True)
     command_type: Mapped[str] = mapped_column(String(64), default="modem.diagnostics.request")
@@ -97,6 +103,10 @@ class DeviceCommand(Base):
 
 class Observation(Base):
     __tablename__ = "device_observations"
+    __table_args__ = (
+        Index("ix_device_observations_observed_at", "observed_at"),
+        Index("ix_device_observations_device_observed_at", "device_id", "observed_at"),
+    )
     message_id: Mapped[str] = mapped_column(String(36), primary_key=True)
     device_id: Mapped[str] = mapped_column(ForeignKey("devices.device_id"), index=True)
     payload: Mapped[dict[str, Any]] = mapped_column(JSON)
@@ -127,6 +137,7 @@ class Idempotency(Base):
 
 class Outbox(Base):
     __tablename__ = "outbox"
+    __table_args__ = (Index("ix_outbox_delivered_created_at", "delivered", "created_at"),)
     message_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     topic: Mapped[str] = mapped_column(String(256))
     payload: Mapped[dict[str, Any]] = mapped_column(JSON)

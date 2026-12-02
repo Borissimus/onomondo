@@ -1,7 +1,8 @@
 [Unit]
-Description=Read-only SGP.32 order and MQTT worker
-After=network-online.target
+Description=SGP.32 order and MQTT worker
+After=network-online.target sgp32-migrate.service
 Wants=network-online.target
+Requires=sgp32-migrate.service
 [Service]
 User=sgp32
 Group=sgp32
@@ -15,6 +16,12 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
 ReadWritePaths=/var/lib/sgp32
 [Install]
 WantedBy=multi-user.target

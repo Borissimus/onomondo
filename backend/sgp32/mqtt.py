@@ -7,9 +7,10 @@ from pydantic import ValidationError
 from sgp32_common.messages import DiagnosticsResult, Presence, decode
 from sgp32_common.mqtt import MqttBus, MqttSettings
 from sgp32_common.security import scrub
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 
+from sgp32.config import Settings
 from sgp32.storage import (
     Database,
     Device,
@@ -25,8 +26,20 @@ LAST_SEEN = Gauge("sgp32_device_last_seen_timestamp", "Device last seen", ["devi
 
 
 class BackendMessaging:
-    def __init__(self, db: Database, bus: MqttBus):
+    def __init__(
+        self,
+        db: Database,
+        bus: MqttBus,
+        *,
+        outbox_retention: float = 7 * 24 * 3600,
+        observation_retention: float = 30 * 24 * 3600,
+        cleanup_interval: float = 3600,
+    ):
         self.db, self.bus = db, bus
+        self.outbox_retention = outbox_retention
+        self.observation_retention = observation_retention
+        self.cleanup_interval = cleanup_interval
+        self._next_cleanup = 0.0
         for topic in (
             "devices/+/status",
             "devices/+/telemetry/modem",
@@ -36,8 +49,14 @@ class BackendMessaging:
             self.bus.subscribe(topic)
 
     @classmethod
-    def from_env(cls, db: Database) -> "BackendMessaging":
-        return cls(db, MqttBus(MqttSettings(), "sgp32-backend"))
+    def from_env(cls, db: Database, settings: Settings) -> "BackendMessaging":
+        return cls(
+            db,
+            MqttBus(MqttSettings(), "sgp32-backend"),
+            outbox_retention=settings.outbox_retention,
+            observation_retention=settings.observation_retention,
+            cleanup_interval=settings.cleanup_interval,
+        )
 
     def start(self) -> None:
         self.bus.start()
@@ -183,6 +202,19 @@ class BackendMessaging:
                 )
                 .values(state="expired")
             )
+            if now >= self._next_cleanup:
+                s.execute(
+                    delete(Outbox).where(
+                        Outbox.delivered,
+                        Outbox.created_at < now - self.outbox_retention,
+                    )
+                )
+                s.execute(
+                    delete(Observation).where(
+                        Observation.observed_at < now - self.observation_retention
+                    )
+                )
+                self._next_cleanup = now + self.cleanup_interval
         for _ in range(100):
             try:
                 topic, raw, retained = self.bus.inbox.get_nowait()

@@ -1,1 +1,1 @@
-"""Read-only SGP.32 management backend."""
+"""Production-oriented SGP.32 fleet management backend."""
