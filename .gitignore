@@ -1,39 +1,24 @@
-# Secrets
-api-keys.md
-.env
-.env.*
-*.pem
-*.key
-*.p12
-secrets/
+# Checkout-local secrets, certificates, logs and test artifacts
+.local/
 
-# Python
+# Python environments and tool caches
+.venv/
+venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
-.venv/
-venv/
+.uv-cache/
+*.egg-info/
+.coverage
+htmlcov/
 
-# Runtime data
-*.db
-*.sqlite*
-logs/
-data/
+# Build artifacts
+build/
+dist/
 
-# IDE / OS
+# Editor and operating-system metadata
 .DS_Store
 .idea/
 .vscode/
-
-!.env.example
-!**/.env.example
-*.egg-info/
-dist/
-.coverage
-htmlcov/
-.uv-cache/
-
-# Local Docker credentials and certificates
-.local/

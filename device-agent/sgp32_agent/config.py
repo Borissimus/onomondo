@@ -15,7 +15,7 @@ class AgentSettings(BaseSettings):
     device_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
     serial_port: str = Field(default="/dev/ttyUSB2", min_length=1, max_length=256)
     baud: int = Field(default=115200, ge=1200, le=4_000_000)
-    command_db: Path = Path("data/agent-commands.db")
+    command_db: Path = Path(".local/data/agent-commands.db")
     simulate: bool = False
     allow_imsi: bool = False
     telemetry_interval: float = Field(default=60, ge=15)

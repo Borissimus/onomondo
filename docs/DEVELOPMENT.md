@@ -32,8 +32,13 @@ folders, not committed. The PostgreSQL service has a disposable CI-only password
   Onomondo is still fake in this test, and MQTT uses the host's local network.
 
 Test fixtures run actual Alembic migrations; application startup never silently
-creates tables. Use `DATABASE_URL=sqlite:///./data/sgp32.db uv run alembic upgrade head`
-for local development. Restrict `data/` to your user and do not commit it.
+creates tables. For local development, create the ignored state directory and run
+the migration explicitly:
+
+```sh
+mkdir -p .local/data
+DATABASE_URL=sqlite:///./.local/data/sgp32.db uv run alembic upgrade head
+```
 
 The full API test client uses injected `httpx.MockTransport`. A second integration
 test runs a genuine HTTPS fake server and verifies its Bearer header, paths,

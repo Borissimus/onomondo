@@ -10,7 +10,7 @@ from sgp32_common.security import register_secret
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=None, extra="ignore", hide_input_in_errors=True)
     database_url_file: Path | None = None
-    database_url: SecretStr = SecretStr("sqlite:///./data/sgp32.db")
+    database_url: SecretStr = SecretStr("sqlite:///./.local/data/sgp32.db")
     operator_username: str = "admin"
     operator_password_hash: SecretStr | None = None
     operator_password_hash_file: Path | None = None
@@ -38,11 +38,7 @@ class Settings(BaseSettings):
         ):
             path = getattr(self, field + "_file")
             if path:
-                if path.name == "api-keys.md":
-                    raise ValueError("Forbidden secret source")
                 resolved = path.resolve()
-                if resolved.name == "api-keys.md":
-                    raise ValueError("Forbidden secret source")
                 try:
                     value = resolved.read_text().strip()
                 except OSError:

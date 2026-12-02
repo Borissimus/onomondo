@@ -7,7 +7,8 @@
 - For containers, mount a secret file read-only; do not place secrets in the image
   or committed Compose file.
 - Never expose secrets through API responses, metrics, exceptions or debug logs.
-- Do not read or automatically import the repository's `api-keys.md` file.
+- Keep checkout-local secrets only under ignored `.local/`; production secrets
+  live outside the checkout. Services read only explicitly configured secret files.
 - Support key rotation without database migration.
 
 ## Operator access

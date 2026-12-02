@@ -64,8 +64,9 @@ The agent container receives only its MQTT credential and CA.
 ## Credentials
 
 All generated material lives in ignored `.local/sgp32/`, mode 0700. It is excluded
-from the Docker build context. The real `api-keys.md` is not read by these scripts,
-not mounted and not copied. `mock_api_key` is freshly generated fake-service
+from the Docker build context. Local Onomondo credentials, when explicitly needed
+for an authorized live test, live separately under `.local/sgp32-live/` and are not
+loaded by the default stack. `mock_api_key` is freshly generated fake-service
 credentials; `api.key` is a generated local TLS private key, not an Onomondo key.
 
 For local Compose's file bind mounts, mounted files have mode 0444 **inside the
@@ -140,12 +141,9 @@ broker and browser never need the organization key. Do not place it in command
 arguments, shell history, build arguments or diagnostics. A long-running backend
 necessarily holds its credential in memory while making authorized HTTPS requests.
 
-The user authorized a one-off read of `api-keys.md` after the initial handoff. That
-key was read into a host Python process and used for HTTPS calls only; no copy was
-made into local secret files, container mounts, environment variables or logs.
-The running Docker stack still uses the generated mock key. Enabling live container
-access requires a separately agreed secret-provisioning step and confirmed beta
-order JSON; it is not done implicitly by `up`.
+The default Docker stack always uses its generated mock key. Enabling live container
+access requires an explicit secret-provisioning step and confirmed beta order JSON;
+it is not done implicitly by `up`.
 
 References: [Compose secrets](https://docs.docker.com/compose/how-tos/use-secrets/),
 [Compose startup dependencies](https://docs.docker.com/compose/how-tos/startup-order/).

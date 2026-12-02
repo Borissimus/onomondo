@@ -79,6 +79,7 @@ For raw hosted-API study, inspect commands first:
 onomondo-api/run.sh --help
 ```
 
-Keep secrets only in ignored mode-`0600` files or the production secret store.
+Keep checkout-local secrets only in mode-`0600` files under `.local/`; use the
+production secret store for deployed services.
 Review API output before saving it: responses can contain EIDs, ICCIDs,
 certificates, activation codes and opaque diagnostic data.
