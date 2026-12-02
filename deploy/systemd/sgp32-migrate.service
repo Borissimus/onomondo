@@ -1,0 +1,24 @@
+[Unit]
+Description=SGP.32 database migrations
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=sgp32
+Group=sgp32
+WorkingDirectory=/opt/sgp32
+EnvironmentFile=/etc/sgp32/backend.env
+ExecStart=/opt/sgp32/.venv/bin/python -m sgp32.migrate
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+ReadWritePaths=/var/lib/sgp32

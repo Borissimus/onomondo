@@ -7,10 +7,18 @@ name = "onomondo-sgp32-prototype"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
-  "fastapi>=0.115,<1", "uvicorn>=0.34,<1", "pydantic-settings>=2.7,<3",
-  "httpx>=0.28,<1", "sqlalchemy>=2.0,<3", "alembic>=1.14,<2",
-  "psycopg[binary]>=3.2,<4", "argon2-cffi>=23,<26", "paho-mqtt>=2.1,<3",
-  "pyserial>=3.5,<4", "prometheus-client>=0.21,<1",
+  "fastapi>=0.115,<1",
+  "uvicorn>=0.34,<1",
+  "pydantic-settings>=2.7,<3",
+  "httpx>=0.28,<1",
+  "sqlalchemy>=2.0,<3",
+  "alembic>=1.14,<2",
+  "psycopg[binary]>=3.2,<4",
+  "argon2-cffi>=23,<26",
+  "paho-mqtt>=2.1,<3",
+  "pyserial>=3.5,<4",
+  "prometheus-client>=0.21,<1",
+  "cryptography>=45,<47",
 ]
 
 [dependency-groups]
@@ -25,7 +33,17 @@ packages = ["backend/sgp32", "device-agent/sgp32_agent", "shared/sgp32_common"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["broker: real local Mosquitto TLS integration", "postgres: PostgreSQL concurrency and migration tests"]
+addopts = ["--strict-markers"]
+filterwarnings = [
+  "error",
+  "ignore:Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead\\.:starlette.exceptions.StarletteDeprecationWarning",
+]
+markers = [
+  "broker: real local Mosquitto TLS integration",
+  "hardware: explicit physical modem/UART integration",
+  "integration: local multi-component integration without external production services",
+  "postgres: disposable PostgreSQL concurrency and migration tests",
+]
 
 [tool.ruff]
 target-version = "py312"

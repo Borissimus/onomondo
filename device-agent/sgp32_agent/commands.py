@@ -1,6 +1,7 @@
 import os
 import sqlite3
 import time
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
@@ -25,14 +26,16 @@ class CommandStore:
         path.parent.mkdir(parents=True, exist_ok=True)
         descriptor = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
         os.close(descriptor)
+        os.chmod(path, 0o600)
         self.path = path
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db, db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS commands (id TEXT PRIMARY KEY, expires REAL NOT NULL)"
             )
+            db.execute("CREATE INDEX IF NOT EXISTS ix_commands_expires ON commands (expires)")
 
     def claim(self, command_id: str, expires: float, now: float) -> bool:
-        with sqlite3.connect(self.path, timeout=10) as db:
+        with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
             db.execute("DELETE FROM commands WHERE expires < ?", (now - 86400,))
             try:
                 db.execute("INSERT INTO commands VALUES (?, ?)", (command_id, expires))

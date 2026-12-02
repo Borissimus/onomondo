@@ -12,10 +12,11 @@ from sgp32.onomondo import (
     Onomondo,
     SubmissionUnknown,
     UpstreamError,
-    normalize,
     retry_delay,
-    safe_raw,
 )
+from sgp32.operations import InvalidOrder, facility_from_request
+from sgp32.outcomes import normalize_order, safe_raw
+from sgp32.sealed import SealedPayloadError, unseal
 from sgp32.storage import Database, Device, Euicc, Operation, Outbox, Profile, audit, uid
 
 TERMINAL = {"succeeded", "failed", "absent", "timed_out", "submission_unknown"}
@@ -58,6 +59,16 @@ class Worker:
             op = s.get(Operation, candidate)
             assert op
             state, resource, eid = op.state, op.resource_id, op.eid
+            try:
+                request = unseal(
+                    op.request,
+                    self.settings.operation_encryption_key.get_secret_value()
+                    if self.settings.operation_encryption_key
+                    else None,
+                )
+            except SealedPayloadError:
+                request = {}
+            operation_type = op.operation_type
             deadline, attempt = op.deadline, op.attempts
             if state == "created":
                 # Commit before touching the network. A crash is reconciled, never re-POSTed.
@@ -74,11 +85,11 @@ class Worker:
             elif now >= deadline:
                 next_state, error = "timed_out", "deadline_exceeded"
             elif state == "created":
-                resource = self.upstream.submit(eid)
+                resource = self.upstream.submit_order(facility_from_request(request), request)
                 next_state = "queued"
             elif resource:
-                result = self.upstream.poll(resource)
-                next_state, profiles, error = normalize(result)
+                result = self.upstream.poll_order(facility_from_request(request), resource)
+                next_state, profiles, error = normalize_order(result, operation_type)
                 if state == "working" and next_state == "queued":
                     next_state = "working"
                 attempt = 0
@@ -86,6 +97,8 @@ class Worker:
                 next_state, error = "submission_unknown", "missing_resource_id"
         except SubmissionUnknown:
             next_state, error = "submission_unknown", "submission_unknown"
+        except (InvalidOrder, SealedPayloadError):
+            next_state, error = "failed", "invalid_stored_order"
         except UpstreamError as exc:
             error = exc.code
             if state != "created" and exc.retryable and attempt < 6:
@@ -104,6 +117,8 @@ class Worker:
             )
             if op is None:
                 return True
+            state_changed = op.state != next_state
+            error_changed = op.error != error
             op.state, op.resource_id, op.error = next_state, resource, error
             op.updated_at, op.next_poll, op.attempts = (
                 now,
@@ -113,7 +128,7 @@ class Worker:
             op.lease_until, op.lease_token = 0, None
             if result is not None:
                 op.raw_outcome = safe_raw(result)
-            if next_state == "succeeded":
+            if next_state == "succeeded" and op.operation_type == "list_profile_info":
                 s.execute(delete(Profile).where(Profile.eid == eid))
                 for profile in profiles:
                     s.add(Profile(eid=eid, observed_at=now, **profile))
@@ -126,25 +141,32 @@ class Worker:
                     op.active_eid = None
                 COUNTS.labels(next_state).inc()
                 DURATION.observe(max(0, now - op.created_at))
-            audit(
-                s, "worker", "operation.transition", op.operation_id, next_state, op.correlation_id
-            )
-            for device in s.scalars(select(Device).where(Device.eid == eid, Device.enabled)):
-                s.add(
-                    Outbox(
-                        topic=f"devices/{device.device_id}/esim/operations/{candidate}",
-                        payload=envelope(
-                            "esim.operation.status",
-                            {
-                                "operationId": candidate,
-                                "operationType": op.operation_type,
-                                "state": next_state,
-                                "deviceActionRequired": False,
-                            },
-                            op.correlation_id,
-                        ),
-                    )
+            if state_changed or error_changed:
+                audit(
+                    s,
+                    "worker",
+                    "operation.transition",
+                    op.operation_id,
+                    next_state,
+                    op.correlation_id,
                 )
+            if state_changed:
+                for device in s.scalars(select(Device).where(Device.eid == eid, Device.enabled)):
+                    s.add(
+                        Outbox(
+                            topic=f"devices/{device.device_id}/esim/operations/{candidate}",
+                            payload=envelope(
+                                "esim.operation.status",
+                                {
+                                    "operationId": candidate,
+                                    "operationType": op.operation_type,
+                                    "state": next_state,
+                                    "deviceActionRequired": False,
+                                },
+                                op.correlation_id,
+                            ),
+                        )
+                    )
         return True
 
 
@@ -156,7 +178,7 @@ def main() -> None:
         upstream = Onomondo(settings)
         from sgp32.mqtt import BackendMessaging
 
-        messaging = BackendMessaging.from_env(db)
+        messaging = BackendMessaging.from_env(db, settings)
         messaging.start()
         worker = Worker(db, upstream, settings)
         start_http_server(9100, addr="127.0.0.1")

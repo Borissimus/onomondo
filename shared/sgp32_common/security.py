@@ -1,14 +1,17 @@
 import json
 import logging
 import re
+import threading
 from typing import Any
 
 _SECRETS: set[str] = set()
+_SECRET_LOCK = threading.Lock()
 
 
 def register_secret(value: str) -> None:
     if len(value) >= 4:
-        _SECRETS.add(value)
+        with _SECRET_LOCK:
+            _SECRETS.add(value)
 
 
 SECRET_KEYS = re.compile(r"authorization|password|secret|token|activation.?code|api.?key", re.I)
@@ -23,10 +26,12 @@ def scrub(value: Any, *, identifiers: bool = True) -> Any:
             else scrub(v, identifiers=identifiers)
             for k, v in value.items()
         }
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple, set, frozenset)):
         return [scrub(v, identifiers=identifiers) for v in value]
     if isinstance(value, str):
-        for secret in _SECRETS:
+        with _SECRET_LOCK:
+            secrets = tuple(_SECRETS)
+        for secret in secrets:
             value = value.replace(secret, "[REDACTED]")
         value = re.sub(r'(?i)Bearer\s+[^\s"\',;]+', "Bearer [REDACTED]", value)
         value = re.sub(r'1\$[^\s"\']+', "[REDACTED]", value)

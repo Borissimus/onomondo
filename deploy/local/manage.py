@@ -25,6 +25,7 @@ MOUNTED = {
     "operator_argon2id",
     "mock_api_key",
     "backend_mqtt_password",
+    "operation_encryption_key",
     "device_a_password",
     "mqtt_passwords",
     "ca.crt",
@@ -70,6 +71,7 @@ def prepare() -> None:
                 "operator_password",
                 "mock_api_key",
                 "backend_mqtt_password",
+                "operation_encryption_key",
                 "device_a_password",
                 "device_b_password",
             )
@@ -111,6 +113,8 @@ def prepare() -> None:
             "-addext",
             "basicConstraints=critical,CA:TRUE",
             "-addext",
+            "subjectKeyIdentifier=hash",
+            "-addext",
             "keyUsage=critical,keyCertSign,cRLSign",
         )
         for name, host in (("api", "api"), ("mqtt", "mosquitto"), ("mock", "mock-onomondo")):
@@ -119,6 +123,8 @@ def prepare() -> None:
                 "basicConstraints=critical,CA:FALSE\n"
                 "keyUsage=critical,digitalSignature,keyEncipherment\n"
                 "extendedKeyUsage=serverAuth\n"
+                "subjectKeyIdentifier=hash\n"
+                "authorityKeyIdentifier=keyid,issuer\n"
                 f"subjectAltName=DNS:localhost,DNS:{host},IP:127.0.0.1",
             )
             run(
@@ -160,6 +166,99 @@ def prepare() -> None:
         write("manifest.json", json.dumps({"mode": "local-mock", "createdAt": time.time()}))
         os.rename(work, PRIVATE)
     print("Local TLS and credentials prepared; values were not printed.")
+
+
+def refresh_tls() -> None:
+    """Rotate only local development CA/server certificates, preserving all passwords and data."""
+    if not PRIVATE.is_dir() or not shutil.which("openssl"):
+        raise RuntimeError("Prepare local credentials and install openssl first")
+    with tempfile.TemporaryDirectory(dir=PRIVATE.parent, prefix="sgp32-tls-") as temporary:
+        work = Path(temporary)
+
+        def run(*args: str) -> None:
+            subprocess.run(  # noqa: S603
+                args, cwd=work, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+            )
+
+        run(
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "30",
+            "-keyout",
+            "ca.key",
+            "-out",
+            "ca.crt",
+            "-subj",
+            "/CN=SGP32 LOCAL development CA",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-addext",
+            "subjectKeyIdentifier=hash",
+            "-addext",
+            "keyUsage=critical,keyCertSign,cRLSign",
+        )
+        for name, host in (("api", "api"), ("mqtt", "mosquitto"), ("mock", "mock-onomondo")):
+            (work / f"{name}.ext").write_text(
+                "basicConstraints=critical,CA:FALSE\n"
+                "keyUsage=critical,digitalSignature,keyEncipherment\n"
+                "extendedKeyUsage=serverAuth\n"
+                "subjectKeyIdentifier=hash\n"
+                "authorityKeyIdentifier=keyid,issuer\n"
+                f"subjectAltName=DNS:localhost,DNS:{host},IP:127.0.0.1"
+            )
+            run(
+                "openssl",
+                "req",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-keyout",
+                f"{name}.key",
+                "-out",
+                f"{name}.csr",
+                "-subj",
+                f"/CN={host}",
+            )
+            run(
+                "openssl",
+                "x509",
+                "-req",
+                "-in",
+                f"{name}.csr",
+                "-CA",
+                "ca.crt",
+                "-CAkey",
+                "ca.key",
+                "-CAcreateserial",
+                "-days",
+                "30",
+                "-extfile",
+                f"{name}.ext",
+                "-out",
+                f"{name}.crt",
+            )
+        for name in (
+            "ca.crt",
+            "api.crt",
+            "api.key",
+            "mqtt.crt",
+            "mqtt.key",
+            "mock.crt",
+            "mock.key",
+        ):
+            target = PRIVATE / name
+            target.chmod(0o600)
+            shutil.copyfile(work / name, target)
+            target.chmod(0o444)
+        ca_key = PRIVATE / "ca.key"
+        ca_key.chmod(0o600)
+        shutil.copyfile(work / "ca.key", ca_key)
+    print("Local TLS certificates rotated; passwords and Docker volumes were preserved.")
 
 
 def client() -> httpx.Client:
@@ -259,7 +358,7 @@ def host_agent(port: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["prepare", "up", "smoke", "stop", "agent"])
+    parser.add_argument("action", choices=["prepare", "tls", "up", "smoke", "stop", "agent"])
     parser.add_argument("--device", choices=["device-a", "device-b"], default="device-a")
     parser.add_argument("--port", help="Host UART port, used only by agent action")
     args = parser.parse_args()
@@ -270,6 +369,8 @@ def main() -> None:
             subprocess.run(  # noqa: S603
                 [*COMPOSE, "up", "-d", "--build", "--wait", "--wait-timeout", "180"], check=True
             )  # noqa: S603
+        if args.action == "tls":
+            refresh_tls()
         if args.action == "smoke":
             smoke(args.device)
         if args.action == "stop":
