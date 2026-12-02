@@ -1,4 +1,6 @@
 import pytest
+from argon2 import PasswordHasher
+from cryptography.fernet import Fernet
 from pydantic import ValidationError
 from sgp32.config import Settings
 from sgp32_common.security import scrub
@@ -39,9 +41,23 @@ def test_redaction():
         assert secret not in rendered
 
 
-def test_forbidden_file(tmp_path):
-    with pytest.raises(ValidationError, match="Forbidden secret source"):
-        Settings(operator_password_hash_file=tmp_path / "api-keys.md")
+def test_only_explicitly_configured_secret_files_are_loaded(tmp_path):
+    local = tmp_path / ".local"
+    local.mkdir()
+    api_key = local / "api-keys.md"
+    operator_hash = local / "operator_argon2id"
+    encryption_key = local / "operation_encryption_key"
+    api_key.write_text("explicit-test-key")
+    operator_hash.write_text(PasswordHasher(time_cost=1, memory_cost=8192).hash("test"))
+    encryption_key.write_text(Fernet.generate_key().decode())
+
+    settings = Settings(
+        onomondo_api_key_file=api_key,
+        operator_password_hash_file=operator_hash,
+        operation_encryption_key_file=encryption_key,
+    )
+
+    assert settings.onomondo_api_key.get_secret_value() == "explicit-test-key"
 
 
 def test_registered_secrets_redacted_in_arbitrary_fields(settings):

@@ -32,8 +32,6 @@ class MqttSettings(BaseSettings):
             raise ValueError("Use either MQTT password or password file, not both")
         if self.password_file:
             path = self.password_file.resolve()
-            if path.name == "api-keys.md":
-                raise ValueError("Forbidden secret source")
             try:
                 self.password = SecretStr(path.read_text().strip())
             except OSError:

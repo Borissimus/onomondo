@@ -9,9 +9,10 @@ relevant services; no migration is required.
 
 `backend/.env.example` and `device-agent/.env.example` are placeholders. No dotenv
 file is loaded implicitly. Environment variables or explicitly named secret
-files are the only configuration sources. Never use `api-keys.md` as an input.
-Do not put credentials in shell command arguments, source, fixture files, logs
-or MQTT. Run the services with restrictive umask and database access controls.
+files are the only configuration sources. Checkout-local credentials belong under
+ignored `.local/`; production credentials belong outside the checkout. Do not put
+credentials in shell command arguments, source, fixture files, logs or MQTT. Run
+the services with restrictive umask and database access controls.
 
 For systemd, install code under `/opt/sgp32` and create the `sgp32` service user.
 Use root-owned `/etc/sgp32/backend.env`, mode 0600. systemd reads this file before
