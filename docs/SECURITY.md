@@ -35,10 +35,14 @@
 - Default profile enable to rollback enabled.
 - Never disable or delete the only known enabled/connectivity profile.
 - Never delete a profile until another profile has been tested successfully.
-- Do not expose eIM configuration or SM-DP+ address changes in MVP.
+- Do not expose eIM configuration or SM-DP+ address changes to device policy;
+  keep them as separately approved administrative operations.
 - Require one active operation per EID and an audit event for every decision.
-- Activation codes are one-time sensitive values and must be encrypted at rest or
-  discarded immediately after successful submission.
+- Activation codes are sensitive reusable values. The API encrypts the complete
+  download request with a dedicated Fernet key before committing it to the
+  operation table; only the worker decrypts it for submission. Rotate and back up
+  that key separately from PostgreSQL.
+- Refuse order-record deletion while upstream status is `work`.
 
 ## Network exposure
 

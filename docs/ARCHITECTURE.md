@@ -1,5 +1,9 @@
 # Architecture
 
+The production device boundary and MCU portability rules are documented in
+[`DEVICE_APP.md`](DEVICE_APP.md). The hosted API and Onomondo credentials remain
+server-side; device implementations conform to the MQTT/JSON contract.
+
 ## Trust boundaries
 
 ```text
@@ -41,22 +45,25 @@ successful SGP.32 execution does not prove the device application recovered.
 
 ## Backend modules
 
-- `api`: HTTP routes, authentication and request validation.
-- `domain`: state machines, policies and normalized result types.
+- `api`: HTTP routes, authentication and orchestration.
+- `schemas` and `presentation`: HTTP request models and response rendering.
+- `operations` and `policy`: allowlisted request construction and lifecycle safety.
+- `outcomes`: fail-closed normalization of Onomondo results.
 - `onomondo`: isolated typed REST client. It must contain no business policy.
-- `workers`: durable order polling and reconciliation.
+- `worker`: durable order submission, polling and reconciliation.
 - `mqtt`: command publication, results and device presence handling.
-- `storage`: ORM models, repositories and migrations.
-- `audit`: append-only security-relevant event recording.
+- `storage`: ORM models, sessions and durable records.
+- `sealed`: authenticated encryption for sensitive operation payloads.
 
 ## Device-agent modules
 
-- `serial_transport`: port ownership, reading, framing and reconnection.
-- `at_engine`: serialized commands, timeouts, final result parsing and URC routing.
-- `modem`: A7670E-specific command adapter behind a generic interface.
-- `diagnostics`: normalized observations without SGP.32 implementation.
-- `mqtt`: TLS session, subscriptions, publications and reconnect/backoff.
+- `config`: validated agent and transport settings.
+- `serial_transport`: UART ownership, serialized AT commands, framing, URCs and recovery.
+- `modem`: bounded, normalized diagnostics behind `ModemTransport`.
+- `modem_mqtt`: A76XX native TLS/MQTT adapter over UART.
+- `runtime`: presence, telemetry, commands, events and reconnect loop.
 - `commands`: allowlisted command dispatcher with TTL and deduplication.
+- `main`: small CLI for check, diagnostics and persistent run modes.
 
 ## Concurrency rules
 
@@ -79,4 +86,3 @@ The MCU port should preserve the following interfaces:
 
 Python-specific HTTP, ORM and VPS code must not leak into device-agent domain
 logic. The MCU never receives the Onomondo API key.
-

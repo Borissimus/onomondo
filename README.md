@@ -1,79 +1,84 @@
-# Onomondo SGP.32 IoT management prototype
+# Onomondo SGP.32 IoT management system
 
-This repository is a specification-first prototype for securely managing Onomondo
-SGP.32 eUICCs from a VPS while communicating with an IoT device over MQTT over
-TLS. It intentionally contains no Onomondo API key and no production credentials.
+This repository implements secure management of Onomondo SGP.32 eUICCs from a
+VPS, with device diagnostics transported over MQTT over TLS. No Onomondo API key
+or production credential is tracked in Git.
 
 ## Components
 
-- `backend/`: VPS management API, Onomondo client, order poller, policy engine,
-  audit log, database integration, and MQTT integration.
-- `device-agent/`: Python reference implementation for a PC connected to a
-  SIMCom A7670E over UART. It is designed to be portable to an MCU later.
-- `deploy/`: VPS deployment templates for systemd or Docker Compose, Mosquitto,
-  and a TLS reverse proxy.
-- `docs/`: normative project specifications and test plans.
+- `backend/` — management API, Onomondo client, policy, durable order worker,
+  PostgreSQL state/audit trail and MQTT integration.
+- `device-agent/` — portable Python reference agent for a SIMCom A76XX over
+  UART, supporting host-network and modem-native MQTTS transports.
+- `shared/` — versioned message and MQTT contracts shared by backend and agent.
+- `deploy/` — hardened Docker Compose/systemd, Mosquitto and Caddy deployment.
+- `onomondo-api/` — detailed Ukrainian API reference and controlled Bash clients.
+- `tools/` — bounded operator diagnostics and maintenance commands.
+- `tests/` — deterministic unit/integration tests plus explicit hardware and
+  disposable-PostgreSQL modes.
 
-## Authoritative documents
+## Documentation
 
-Read these in order before implementation:
+- [Architecture](docs/ARCHITECTURE.md) and [requirements](docs/SPEC.md)
+- [Security model](docs/SECURITY.md)
+- [Management REST API](docs/API_CONTRACT.md) and [MQTT contract](docs/MQTT_CONTRACT.md)
+- [VPS/operator runbook](docs/OPERATIONS.md)
+- [Device application and MCU boundary](docs/DEVICE_APP.md)
+- [Local Docker development](docs/LOCAL_DOCKER.md)
+- [Development](docs/DEVELOPMENT.md), [tests](tests/README.md), and
+  [operator tools](tools/README.md)
+- [Validated system summary](docs/SYSTEM_VALIDATION_SUMMARY_UK.md)
+- [Onomondo API reference and manual clients](onomondo-api/README.md)
 
-1. [`docs/SPEC.md`](docs/SPEC.md)
-2. [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
-3. [`docs/SECURITY.md`](docs/SECURITY.md)
-4. [`docs/API_CONTRACT.md`](docs/API_CONTRACT.md)
-5. [`docs/MQTT_CONTRACT.md`](docs/MQTT_CONTRACT.md)
-6. [`docs/TEST_PLAN.md`](docs/TEST_PLAN.md)
-7. [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md)
+Sanitized physical results are retained under `docs/evidence/`; planning drafts
+and raw command logs are intentionally not part of the maintained documentation.
 
-For an explicitly authorized, read-only local run against the hosted Onomondo
-beta after mock validation, follow [`docs/LIVE_LOCAL.md`](docs/LIVE_LOCAL.md).
+## Verified scope
 
-`HANDOFF_PROMPT.md` contains a ready-to-use prompt for the implementation agent.
+- Five organization eUICCs can be synchronized through the hosted API.
+- Read-only eIM, eUICC, PSMO, eCO, EDR and cross-facility order views were
+  exercised against physical supplied eUICCs.
+- Disposable profiles were downloaded, enabled, rolled back, deleted while
+  disabled, downloaded again and switched successfully after CMP activation.
+- A physical SIMCom A7670E carried authenticated MQTTS commands/results between
+  the reference agent and the VPS.
+- The backend keeps the organization credential server-side, serializes work per
+  EID, validates terminal outcomes and preserves a local audit trail.
 
-## Confirmed hardware and service facts
+This does not claim formal GSMA conformance. Onomondo reported ongoing work
+toward SGP.33-3 validation and that HTTPS/ASN.1 are available while CoAP/JSON
+bindings remain outside the validated beta path.
 
-- Physical Onomondo SGP.32 test eUICCs contain an IPAe preconfigured for the
-  Onomondo eIM.
-- `listProfileInfo` has completed successfully through a SIMCom A7670E.
-- The modem exposed proactive SIM Toolkit/BIP activity through `+MSTK` and PDP
-  activation/deactivation URCs.
-- The IPAe contacted `esipa.esim-iot.onomondo.com` over port 443.
-- Onomondo orders are asynchronous and must be polled; `done` does not imply
-  success, so `outcome` must always be inspected.
+## Safety boundaries
 
-## Non-goals for the first release
+- The IoT device never receives the organization Onomondo API key.
+- The device agent exposes no arbitrary AT, APDU or upstream JSON bridge.
+- `done` is not success; every operation must validate its typed `outcome`.
+- State-changing operations require policy, idempotency, per-EID serialization,
+  explicit authorization and post-operation reconciliation.
+- A known working baseline profile must be preserved during lifecycle tests.
+- eIM trust changes, default SM-DP+ changes and eUICC master-data changes require
+  a separately approved recovery runbook.
 
-- Implementing SGP.32/ES10b or raw APDU profile management in the device agent.
-- Storing an organization-wide Onomondo API key on an IoT device.
-- Profile deletion, eIM replacement, or default SM-DP+ modification.
-- A production-ready graphical UI.
-
-
-## Implementation and verification
-
-The branch now includes the read-only backend, durable polling/outbox, MQTT TLS
-transport, persistent diagnostic-command deduplication and the A7670E UART agent.
-Start with [developer setup](docs/DEVELOPMENT.md), then the
-[VPS/operator runbook](docs/OPERATIONS.md) and
-[hardware runbook](docs/HARDWARE_RUNBOOK.md).
-
-Hosted beta JSON requires operator verification before live API calls; see
-[discovery](docs/DISCOVERY.md). Sanitized real UART and local-MQTTS evidence lives
-in [the hardware record](docs/evidence/HARDWARE.md). The final scope, test results
-and live-validation limitations are in [IMPLEMENTATION_REPORT.md](IMPLEMENTATION_REPORT.md).
-
-## Run locally with Docker
-
-With Docker running:
+## Local development
 
 ```sh
+uv sync --locked
+uv run pytest -q
 uv run python deploy/local/manage.py up
 uv run python deploy/local/manage.py smoke
 ```
 
-Open **https://localhost:8443/api/v1/docs**. Login is `admin`; its generated password
-is stored in ignored `.local/sgp32/operator_password`, and the local CA is
-`.local/sgp32/ca.crt`. This uses synthetic Onomondo data and a simulated device.
-See [local Docker setup](docs/LOCAL_DOCKER.md) for TLS trust, real UART attachment,
-stop commands, credential handling and the exact separation from live inventory.
+The local stack uses generated credentials, synthetic eUICCs and a simulated
+device. It does not load a real Onomondo credential. See
+[Local Docker deployment](docs/LOCAL_DOCKER.md) before starting it.
+
+For raw hosted-API study, inspect commands first:
+
+```sh
+onomondo-api/run.sh --help
+```
+
+Keep secrets only in ignored mode-`0600` files or the production secret store.
+Review API output before saving it: responses can contain EIDs, ICCIDs,
+certificates, activation codes and opaque diagnostic data.

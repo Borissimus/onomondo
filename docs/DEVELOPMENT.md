@@ -1,7 +1,8 @@
 # Developer setup
 
 Requires Python 3.12+, uv 0.12.20, and (for TLS integration tests) Mosquitto,
-mosquitto_passwd and OpenSSL. Work on `feature/sgp32-prototype` only.
+mosquitto_passwd and OpenSSL. Use a focused branch and review its diff before
+deployment.
 
 ```sh
 uv sync --locked
@@ -23,8 +24,9 @@ folders, not committed. The PostgreSQL service has a disposable CI-only password
 
 * Default pytest: unit, SQLite/Alembic, fake HTTPS Onomondo, PTY, local TLS broker.
   Broker tests skip explicitly if Mosquitto/OpenSSL are not installed.
-* `TEST_POSTGRES_URL=... uv run pytest tests/test_postgres.py -q`: uses an empty,
-  **disposable** PostgreSQL database. Never point this at an operator database.
+* `TEST_POSTGRES_URL=... TEST_POSTGRES_CONFIRM_DISPOSABLE=yes uv run pytest
+  tests/test_postgres.py -q`: uses an empty, **disposable** PostgreSQL database.
+  Never point this at an operator database.
 * `TEST_HARDWARE_PORT=/dev/cu.usbserial-... uv run pytest tests/test_hardware.py -q -s`:
   opt-in read-only physical modem diagnostics transported over a **local** broker.
   Onomondo is still fake in this test, and MQTT uses the host's local network.
@@ -39,6 +41,6 @@ submission body, polling transitions and persisted outcome. The production clien
 never follows redirects and never enables plaintext HTTP.
 
 No fake mode is silently activated on API or modem failure. Agent simulation must
-be explicitly enabled with `AGENT_SIMULATE=true`. Hosted beta JSON is provisional
-until an operator confirms it; see DISCOVERY.md. CI success is not beta API or
-modem-carried MQTT evidence.
+be explicitly enabled with `AGENT_SIMULATE=true`. Upstream JSON remains
+fail-closed and must be changed only with current API evidence. CI success is not
+hosted beta, physical eUICC or modem-carried MQTT evidence.

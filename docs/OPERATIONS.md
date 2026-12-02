@@ -35,11 +35,21 @@ out of the application container and the device.
 
 Configure the broker certificate SAN for the real MQTT hostname and update both
 `MQTT_HOST` and the Compose network alias. Install the matching CA in
-`/etc/sgp32/ca.crt`. Replace `api.example.invalid` in the nginx template. Provision
-Mosquitto password hashes interactively with `mosquitto_passwd`; give every device
+`/etc/sgp32/ca.crt`. Provision Mosquitto password hashes interactively with
+`mosquitto_passwd`; give every device
 a unique user/password. Each user needs an explicit ACL block for its device ID.
 Use the provided backend ACL only for the backend identity. Do not add device
 wildcard permissions. Broker secrets live in `/etc/sgp32/mosquitto-secrets/`.
+
+The private MQTT CA must be a standards-compliant CA certificate, not merely a
+self-signed leaf. Its X.509 extensions must include
+`basicConstraints=critical,CA:TRUE` and
+`keyUsage=critical,keyCertSign,cRLSign`. The broker leaf must include
+`basicConstraints=critical,CA:FALSE`, `extendedKeyUsage=serverAuth` and a SAN for
+the exact MQTT hostname. Validate the chain with `openssl verify -x509_strict`;
+Python/OpenSSL intentionally rejects a CA without the key-signing usage even if
+some `openssl s_client` versions accept it. Recreate API and worker containers
+after atomically replacing a bind-mounted CA file so they mount the new inode.
 
 ```sh
 docker compose -f deploy/compose.yaml build
@@ -47,17 +57,21 @@ docker compose -f deploy/compose.yaml run --rm migrate
 docker compose -f deploy/compose.yaml up -d
 ```
 
-For systemd, run `.venv/bin/python -m sgp32.migrate` in the protected service
-environment before starting the units. Never paste an environment containing
-secrets into a support ticket. Migrations fail with a generic error; inspect DB
-access privately if needed. The generic Alembic CLI is for local tests and can
-print database-driver diagnostics; use the wrapper for secret-bearing deployments.
+For systemd, install and enable `sgp32-migrate.service` with the API and worker
+units. Both runtime units require the successful one-shot migration unit. Never
+paste an environment containing secrets into a support ticket. Migrations fail
+with a generic error; inspect DB access privately if needed. The generic Alembic
+CLI is for local tests and can print database-driver diagnostics; use the wrapper
+for secret-bearing deployments.
 
 No deployment was performed automatically. Docker images are version-tagged;
 production operators should pin their reviewed image digests before rollout.
-Back up the protected database, configure encrypted storage/backups, and bound
-journald/container log retention. Runtime DB fields contain necessary EID/ICCID
-values; ordinary logs and MQTT do not.
+Before an upgrade, back up PostgreSQL and record the deployed Git revision and
+image digests. Apply migrations before replacing runtime containers. Roll back
+application images only when the migration is backward-compatible; otherwise
+restore the matching database backup. Configure encrypted storage/backups and
+bound journald/container log retention. Runtime DB fields contain necessary
+EID/ICCID values; ordinary logs and MQTT do not.
 
 ## Production network layout for borissimus.top
 
@@ -88,7 +102,9 @@ isolated adapter in `backend/sgp32/onomondo.py` with the actual inventory,
 listProfileInfo submission, resourceId and outcome formats; update tests if
 needed and save a **sanitized** schema. Only then set
 `ONOMONDO_SCHEMA_CONFIRMED=true`. This acknowledges schema verification, not a
-permission to submit profile-changing operations; none exist in this release.
+permission to submit profile-changing operations. The backend exposes the
+documented operation surface, but state-changing requests still require explicit
+confirmation and the operator-approved runbook described in `API_CONTRACT.md`.
 
 The key is sent as Bearer only to the configured HTTPS origin. No redirects are
 followed. Response bodies are bounded at 1 MiB. Connect and I/O deadlines plus a
@@ -121,7 +137,15 @@ heartbeat, and the schema-confirmation flag; it is not a live Onomondo probe.
 Supply a unique `Idempotency-Key` on every mutating call. Same actor, key and
 canonical route/body replay the original response. A different request with that
 key receives 409. DB uniqueness also serializes active work per EID, including
-read-only refreshes. This stricter policy is intentional for the prototype.
+read-only refreshes. This stricter policy is intentional for unattended
+operation.
+
+Profile enable, disable and delete requests require a recent persisted
+`listProfileInfo` observation. `PROFILE_INVENTORY_MAX_AGE` controls the maximum
+age (15 minutes by default). The policy evaluates multi-operation PSMO batches in
+sequence and refuses unknown profiles, disabling the only enabled profile,
+deleting an enabled profile, or deleting the last observed profile. Refresh the
+inventory before retrying a request rejected as missing or stale.
 
 A `done` upstream response is successful only for the explicitly recognized
 listProfileInfo success outcome. A procedureError, missing result, duplicate
@@ -152,8 +176,15 @@ redacted URC, never answered. Commands/results/events/status notifications use
 QoS 1, presence is retained and includes an offline Will. Outbox delivery can
 repeat after a worker crash, which is safe under command-ID deduplication.
 
+Delivered outbox rows are retained for `OUTBOX_RETENTION` (seven days by
+default), and modem observations for `OBSERVATION_RETENTION` (30 days by
+default). The worker performs bounded cleanup no more often than
+`CLEANUP_INTERVAL` (one hour by default). Audit events and operation outcomes are
+not removed by this cleanup; protect and back up the database according to its
+long-term audit retention policy.
+
 The worker exports Prometheus metrics on **loopback-only port 9100**, including
 operation count/duration/failures, Onomondo status codes, MQTT connection and
 per-device last-seen. API `/api/v1/metrics` exposes only its own process registry;
-nginx blocks public metrics access. Scrape the worker locally (inside its network
+Caddy blocks public metrics access. Scrape the worker locally (inside its network
 namespace for containers). Never expose 9100 or PostgreSQL publicly.
